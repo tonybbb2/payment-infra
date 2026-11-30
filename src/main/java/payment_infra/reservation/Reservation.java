@@ -31,7 +31,7 @@ public class Reservation {
     public int getQuantity() { return quantity; }
     // Identifies the logical request so retries can find the same reservation.
     public String getIdempotencyKey() { return idempotencyKey; }
-    // Returns RESERVED; later milestones will add cancellation and expiration transitions.
+    // Returns RESERVED while stock is held, or CANCELLED once that stock has been returned.
     public String getStatus() { return status; }
     // Returns when this reservation was first created, unchanged by retries.
     public Instant getCreatedAt() { return createdAt; }

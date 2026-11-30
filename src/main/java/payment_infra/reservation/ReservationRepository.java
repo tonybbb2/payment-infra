@@ -9,6 +9,14 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ReservationRepository extends JpaRepository<Reservation, UUID> {
+    // Claims the right to release stock; only one concurrent caller can change RESERVED to CANCELLED.
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+            UPDATE reservations SET status = 'CANCELLED'
+            WHERE id = :id AND status = 'RESERVED'
+            """, nativeQuery = true)
+    int cancelIfReserved(@Param("id") UUID id);
+
     // Finds a previous successful request so a retry can reuse its allocation.
     Optional<Reservation> findByIdempotencyKey(String idempotencyKey);
 

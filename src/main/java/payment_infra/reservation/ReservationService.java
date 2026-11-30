@@ -41,6 +41,19 @@ public class ReservationService {
         return new CreationResult(repository.findById(id).orElseThrow(), true);
     }
 
+    // Cancels and returns stock atomically; only the winning status update may release units.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Reservation cancel(UUID id) {
+        int changed = repository.cancelIfReserved(id);
+        Reservation reservation = get(id);
+        if (changed == 1) {
+            inventory.release(reservation.getSku(), reservation.getQuantity());
+        } else if (!"CANCELLED".equals(reservation.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Reservation cannot be cancelled");
+        }
+        return reservation;
+    }
+
     // Retrieves a durable reservation without allocating stock again.
     @Transactional(readOnly = true)
     public Reservation get(UUID id) {

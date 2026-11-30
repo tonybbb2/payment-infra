@@ -27,6 +27,10 @@ public class ReservationController {
                 : ResponseEntity.ok(result.reservation());
     }
 
+    // Returns the cancelled reservation after commit, including for repeated cancellation requests.
+    @PostMapping("/{id}/cancel")
+    public Reservation cancel(@PathVariable UUID id) { return service.cancel(id); }
+
     // Looks up an existing allocation by its reservation ID.
     @GetMapping("/{id}")
     public Reservation get(@PathVariable UUID id) { return service.get(id); }

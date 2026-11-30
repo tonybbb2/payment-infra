@@ -10,6 +10,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -169,6 +170,123 @@ class ReservationIntegrationTest {
         }
         assertEquals(5, inventory.get(sku).getAvailableQuantity());
         assertEquals(0, count(sku));
+    }
+
+    // Repeated HTTP cancellations return the same state, and replaying creation cannot revive the hold.
+    @Test
+    void cancellationAndRetriesReleaseStockOnce() throws Exception {
+        String sku = fresh();
+        String key = fresh();
+        inventory.create(sku, 10);
+        UUID id = reservations.create(sku, 2, key).reservation().getId();
+        assertEquals(8, inventory.get(sku).getAvailableQuantity());
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            for (int i = 0; i < 3; i++) {
+                var response = cancel(client, id);
+                assertEquals(200, response.statusCode());
+                assertEquals("CANCELLED", json.readTree(response.body()).get("status").asText());
+                assertEquals(id.toString(), json.readTree(response.body()).get("id").asText());
+                assertEquals(10, inventory.get(sku).getAvailableQuantity());
+            }
+            assertEquals(404, cancel(client, UUID.randomUUID()).statusCode());
+        }
+        var replay = reservations.create(sku, 2, key);
+        assertFalse(replay.created());
+        assertEquals(id, replay.reservation().getId());
+        assertEquals("CANCELLED", replay.reservation().getStatus());
+        assertEquals(10, inventory.get(sku).getAvailableQuantity());
+        assertEquals(1, count(sku));
+    }
+
+    // Thirty competing cancellations of one reservation must return its two units only once.
+    @Test
+    void concurrentCancellationsOfSameReservationReleaseOnce() throws Exception {
+        String sku = fresh();
+        inventory.create(sku, 10);
+        UUID id = reservations.create(sku, 2, fresh()).reservation().getId();
+        cancelTogether(Collections.nCopies(30, id));
+        assertEquals(10, inventory.get(sku).getAvailableQuantity());
+        assertEquals("CANCELLED", reservations.get(id).getStatus());
+    }
+
+    // Different holds on the same SKU must each return their units without lost inventory updates.
+    @Test
+    void concurrentCancellationsOfDifferentReservationsPreserveAllReleasedUnits() throws Exception {
+        String sku = fresh();
+        inventory.create(sku, 20);
+        List<UUID> ids = new ArrayList<>();
+        for (int i = 0; i < 10; i++) ids.add(reservations.create(sku, 2, fresh()).reservation().getId());
+        assertEquals(0, inventory.get(sku).getAvailableQuantity());
+        cancelTogether(ids);
+        assertEquals(20, inventory.get(sku).getAvailableQuantity());
+        for (UUID id : ids) assertEquals("CANCELLED", reservations.get(id).getStatus());
+    }
+
+    // A database failure during stock release must undo the preceding cancellation status update.
+    @Test
+    void failedStockReleaseRollsBackCancellationAndAllowsRetry() {
+        String sku = fresh();
+        inventory.create(sku, 10);
+        UUID id = reservations.create(sku, 2, fresh()).reservation().getId();
+        // Test-only constraint rejects replenishment of this UUID SKU; production schema is untouched.
+        jdbc.execute("ALTER TABLE inventory ADD CONSTRAINT test_reject_release CHECK (sku <> '" + sku
+                + "' OR available_quantity <= 8)");
+        try {
+            assertThrows(DataIntegrityViolationException.class, () -> reservations.cancel(id));
+            assertEquals("RESERVED", reservations.get(id).getStatus());
+            assertEquals(8, inventory.get(sku).getAvailableQuantity());
+        } finally {
+            jdbc.execute("ALTER TABLE inventory DROP CONSTRAINT test_reject_release");
+        }
+        assertEquals("CANCELLED", reservations.cancel(id).getStatus());
+        assertEquals(10, inventory.get(sku).getAvailableQuantity());
+    }
+
+    // A failure after both cancellation writes also rolls back the status and returned stock together.
+    @Test
+    void failureAfterReleaseRollsBackBothCancellationWrites() {
+        String sku = fresh();
+        inventory.create(sku, 10);
+        UUID id = reservations.create(sku, 2, fresh()).reservation().getId();
+        var transaction = new TransactionTemplate(transactionManager);
+        assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
+            assertEquals("CANCELLED", reservations.cancel(id).getStatus());
+            assertEquals(10, inventory.get(sku).getAvailableQuantity());
+            throw new IllegalStateException("Simulated failure before commit");
+        }));
+        assertEquals("RESERVED", reservations.get(id).getStatus());
+        assertEquals(8, inventory.get(sku).getAvailableQuantity());
+    }
+
+    // Releases simultaneous HTTP requests and verifies each observes a committed cancellation.
+    private void cancelTogether(List<UUID> ids) throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient();
+             ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(ids.size());
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<HttpResponse<String>>> futures = new ArrayList<>();
+            for (UUID id : ids) {
+                futures.add(workers.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new TimeoutException("Start gate timed out");
+                    return cancel(client, id);
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            for (var future : futures) {
+                var response = future.get(30, TimeUnit.SECONDS);
+                assertEquals(200, response.statusCode());
+                assertEquals("CANCELLED", json.readTree(response.body()).get("status").asText());
+            }
+        }
+    }
+
+    // Sends cancellation without a body or a new key; the reservation ID identifies the operation.
+    private HttpResponse<String> cancel(HttpClient client, UUID id) throws Exception {
+        return client.send(HttpRequest.newBuilder(uri("/reservations/" + id + "/cancel"))
+                .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     // Starts HTTP calls together so concurrency tests exercise separate service transactions.

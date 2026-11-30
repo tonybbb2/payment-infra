@@ -12,6 +12,7 @@ For this milestone:
 - Matching retries return the same reservation, even when remaining stock is zero.
 - A reused key with a different SKU or quantity returns 409.
 - If creating a reservation fails, neither its record nor its stock deduction commits.
+- Cancelling a reservation returns its quantity once, including when cancellation requests race.
 
 There is no customer authentication yet. The key identifies a logical request globally within the reservation API, not a verified customer. It is independent of the payment API's keys.
 
@@ -104,6 +105,49 @@ Invoke-RestMethod -Uri "$baseUrl/inventory/$sku"
 
 Expected: 409 for insufficient inventory and one unit still available. No reservation is committed for this failed attempt.
 
+## Safe cancellation
+
+The cancellation endpoint is:
+
+```http
+POST /reservations/{id}/cancel
+```
+
+No body or new idempotency key is required: the reservation ID identifies what is being cancelled. Both the first successful cancellation and repeated cancellations return HTTP 200 with the `CANCELLED` reservation. A missing reservation returns 404.
+
+The naive approach would read RESERVED, add stock back, and save CANCELLED. Two requests could both read RESERVED and both return the same units. Instead, the service makes PostgreSQL choose one winner:
+
+```sql
+UPDATE reservations SET status = 'CANCELLED'
+WHERE id = :id AND status = 'RESERVED';
+```
+
+Only the request that updates one row may release stock. A competing request waits for the first transaction, then rechecks the condition. If the first commits, the second updates zero rows and returns the already-cancelled record. If the first rolls back, another attempt can win the transition.
+
+`ReservationService.cancel` wraps the status change and inventory increment in one transaction. `InventoryService.release` uses MANDATORY transaction propagation: it must join a caller's existing transaction. This prevents an accidental standalone release transaction; the service still relies on its caller to win the status transition first.
+
+The stock update uses `available_quantity = available_quantity + :quantity` rather than an earlier quantity read into Java. This also protects simultaneous cancellations of different reservations on the same SKU from lost increments.
+
+The native update clears JPA's persistence context so the subsequent lookup reads the updated status instead of a previously loaded RESERVED entity. The cancelled record and its original idempotency key are retained. Replaying creation with that key returns the CANCELLED reservation; use a new key for a new reservation.
+
+### Try cancellation twice
+
+After the creation experiment above, `$first` holds two units and inventory has one remaining:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "$baseUrl/reservations/$($first.id)/cancel"
+Invoke-RestMethod -Uri "$baseUrl/inventory/$sku"
+
+# Repeat: the result stays CANCELLED and available quantity stays at three.
+Invoke-RestMethod -Method Post -Uri "$baseUrl/reservations/$($first.id)/cancel"
+Invoke-RestMethod -Uri "$baseUrl/inventory/$sku"
+
+# Original creation key still refers to the cancelled reservation; it does not deduct stock again.
+Invoke-RestMethod -Method Post -Uri "$baseUrl/reservations" -Headers $headers -ContentType 'application/json' -Body $request
+```
+
+Restart the backend to apply `V4__reservation_cancellation.sql`, which extends the existing database status constraint without changing earlier migrations.
+
 ## Automated experiments
 
 With Docker running:
@@ -120,15 +164,22 @@ The test uses its own PostgreSQL 16 container and HTTP server. It checks:
 - Insufficient quantity: no leftover reservation and no partial deduction.
 - An exception after both writes: stock restored, reservation gone, retry possible.
 - Missing keys, invalid quantities, missing SKUs, and reservation lookup.
+- Repeated cancellation and creation replay after cancellation: stock is returned only once.
+- Thirty simultaneous cancellations of one reservation: its quantity is returned once.
+- Concurrent cancellation of ten reservations on one SKU: every reserved unit is returned.
+- A database error during release: cancellation rolls back, stock stays held, and a retry can succeed.
+- An exception after both cancellation writes: both changes roll back.
 
 ## Current boundary and next lesson
 
-Reservations hold stock indefinitely in this milestone. There is no expiry, cancellation, confirmation, payment integration, or reservation control in the Swing console yet.
+Reservations hold stock until explicitly cancelled. There is no automatic expiry, confirmation, payment integration, or reservation control in the Swing console yet.
 
-Next, cancellation must transition a reservation and return its quantity exactly once, even when two cancellation requests race.
+Next, expiration will introduce time-based release and races between competing state transitions.
 
 Before moving on, explain:
 
 1. Why does a failed stock deduction also remove the reservation we inserted first?
 2. Why does a matching retry succeed even when the SKU is now sold out?
 3. What would break if the inventory deduction used its own independent transaction?
+4. If cancellation changes the status but stock release fails, why must the status return to RESERVED?
+5. Why must cancellation use the affected-row count rather than a Java `if (status == RESERVED)` check?

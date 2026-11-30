@@ -3,6 +3,7 @@ package payment_infra.inventory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -51,6 +52,18 @@ public class InventoryService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "SKU not found");
         }
         throw new ResponseStatusException(HttpStatus.CONFLICT, "Insufficient inventory");
+    }
+
+    // Returns stock inside the caller's transaction; the caller must first win a reservation state change.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void release(String sku, int quantity) {
+        validateSku(sku);
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("Released quantity must be positive");
+        }
+        if (repository.release(sku, quantity) != 1) {
+            throw new IllegalStateException("Inventory missing for reservation release");
+        }
     }
 
     // Keeps service callers subject to the same SKU rules as HTTP callers.

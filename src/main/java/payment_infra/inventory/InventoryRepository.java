@@ -6,6 +6,14 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface InventoryRepository extends JpaRepository<Inventory, String> {
+    // Adds released units using the current database value so concurrent releases cannot overwrite each other.
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+            UPDATE inventory SET available_quantity = available_quantity + :quantity
+            WHERE sku = :sku AND :quantity > 0
+            """, nativeQuery = true)
+    int release(@Param("sku") String sku, @Param("quantity") int quantity);
+
     // Creates a SKU once; an existing SKU is never reset by another creation request.
     @Modifying
     @Query(value = """
