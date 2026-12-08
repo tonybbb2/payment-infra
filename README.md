@@ -8,6 +8,30 @@ A payment-processing backend built with Java and Spring Boot that explores the r
 
 The project intentionally simulates external processor failures and ambiguous network timeouts to demonstrate how payment state can remain correct even when distributed systems disagree.
 
+## What's next: a waiting-room experiment
+
+Next, we will learn how to control traffic when many customers compete for limited inventory. This waiting room is planned work; it is separate from the existing Kafka event processing.
+
+The flow we want to explore is:
+
+```text
+Customers -> Waiting room -> Controlled admission -> Reservation API -> PostgreSQL
+```
+
+The waiting room controls how many customers may attempt a reservation. PostgreSQL still prevents overselling. Being admitted does not guarantee an item.
+
+We will build this gradually:
+
+1. Measure reservation behavior under a traffic burst: latency, database connections, successful reservations, sold-out responses, and technical failures.
+2. Design queue tickets, status polling, and admission tokens enforced by the backend.
+3. Build a small in-memory prototype to explore admission rate versus the number of customers checking out simultaneously.
+4. Test refreshes, duplicate tickets, abandoned admissions, token reuse, and attempts to bypass the queue.
+5. Examine restart and multi-instance limitations before deciding whether Redis should hold shared queue state.
+
+The main lessons are fairness, backpressure, bounded queues, and admission control. A queue does not increase processing capacity: if arrivals keep exceeding admissions, the waiting line grows.
+
+We will explain each design decision before implementing it. Reservation expiration and payment integration remain separate later milestones.
+
 ## Highlights
 
 The first inventory concurrency milestone is also available: see [the inventory lab](tools/inventory-lab.md) for the design, manual locking experiments, and concurrent HTTP test.
