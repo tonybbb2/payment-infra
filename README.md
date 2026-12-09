@@ -20,6 +20,8 @@ Customers -> Waiting room -> Controlled admission -> Reservation API -> PostgreS
 
 The waiting room controls how many customers may attempt a reservation. PostgreSQL still prevents overselling. Being admitted does not guarantee an item.
 
+An [unfinished Java skeleton](tools/waiting-room-lab.md) is available for this exercise. Its development-only endpoints return 501 until implemented; it does not yet gate reservations.
+
 We will build this gradually:
 
 1. Measure reservation behavior under a traffic burst: latency, database connections, successful reservations, sold-out responses, and technical failures.
