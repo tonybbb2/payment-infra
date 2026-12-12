@@ -667,47 +667,6 @@ These endpoints are not registered during a normal application startup.
 
 ---
 
-## Example API Flow
-
-Create a payment:
-
-```http
-POST /payments
-Idempotency-Key: example-001
-Content-Type: application/json
-
-{
-  "amount": 100.00,
-  "currency": "CAD"
-}
-```
-
-Authorize:
-
-```http
-POST /payments/{paymentId}/authorize
-```
-
-Capture:
-
-```http
-POST /payments/{paymentId}/capture
-```
-
-Refund:
-
-```http
-POST /payments/{paymentId}/refund
-```
-
-Retrieve:
-
-```http
-GET /payments/{paymentId}
-```
-
----
-
 ## Reliability Invariants
 
 The project is designed around several explicit invariants:
@@ -723,28 +682,4 @@ The project is designed around several explicit invariants:
 9. Repeatedly failing events are isolated using a dead-letter topic.
 10. Ambiguous payments are automatically reconciled against the processor source of truth.
 
----
-
-## What This Project Explores
-
-This project is less about building a checkout UI and more about the engineering problems underneath payment infrastructure:
-
-```text
-What happens if a client retries?
-
-What happens if two identical requests arrive simultaneously?
-
-What happens if the processor succeeds but the network times out?
-
-How do accounting records stay balanced?
-
-How do database writes and Kafka publishing remain reliable?
-
-What happens when Kafka delivers an event twice?
-
-What happens when a consumer repeatedly fails?
-
-How can uncertain transactions repair themselves automatically?
-```
-
-Those failure modes drive the architecture of the system.
+-
